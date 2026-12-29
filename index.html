@@ -6,7 +6,7 @@
   <meta name="description" content="학기별로 과목과 성적을 정리하고, 평가 반영 비율에 따른 등수와 성적 분포를 확인합니다.">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex,nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K3HUQ2X0r5unn4oHeDPAkbT6ww51qNkaI+kkHHSIB4U=' 'sha256-l4/RstE0qY6YlmGGqXd3vr+H2Odw2tqx7ONofiGlqmw=' 'sha256-4tB1URAMwhIEGzh2I+9ISmN357pC1Hz/HdAk09QRNWU=' 'wasm-unsafe-eval'; style-src 'sha256-Q2Okllgimd95hixLLA2uVgY29WAhW4nJdrPcPeaDqTg='; font-src data:; img-src data: blob:; connect-src data:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K3HUQ2X0r5unn4oHeDPAkbT6ww51qNkaI+kkHHSIB4U=' 'sha256-l4/RstE0qY6YlmGGqXd3vr+H2Odw2tqx7ONofiGlqmw=' 'sha256-JBrHAu2z1IUu256B+bexBSRuotjn2s15AcGM0fPzcZA=' 'wasm-unsafe-eval'; style-src 'sha256-kvDh+WyksEUImaNClVP/45hUHU40BcBKaPhgUW75PHs='; font-src data:; img-src data: blob:; connect-src data:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>학기록 · 학기별 성적 관리</title>
   <link rel="icon" href="data:,">
   <style>
@@ -274,6 +274,8 @@ body:has(dialog[open]) { overflow: hidden; }
 .dialog-footer .button { margin-left: auto; flex: 0 0 auto; }
 .dialog-footer .button:not(:last-child) { margin-left: 0; }
 .dialog-footer .field-note { margin-top: 0; }
+.import-course-field { margin-bottom: 14px; }
+.import-course-field .field-note:empty { display: none; }
 .dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 18px; border: 1.5px dashed #b9c2d6; border-radius: 12px; background: var(--soft); line-height: 1.5; color: var(--muted); font-size: .875rem; }
 .dropzone > span { flex: 1 1 240px; }
 .dropzone.active { background: var(--accent-light); border-color: var(--accent-dark); }
@@ -3172,6 +3174,7 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
   let pending = 0;
   let nextId = 1;
   let typing;
+  let typedCourse = null;
 
   const targetItem = () => getItems().find(({ key }) => key === targetKey);
 
@@ -3226,33 +3229,39 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
     setHeader(source, guessHeader(rows));
   }
 
-  // Files for different courses can be dropped together, so each one finds its own course.
-  function destinationOptions(source) {
+  // The best guess for a sheet's course: the open one, one with the same name, or the name of the file.
+  function guessCourse(source) {
     const { current, courses } = getCourses();
-    const name = courseNameFromFile(source.fileName);
-    const options = [];
-    if (current) options.push({ value: current.id, label: current.name + ' (지금 과목)' });
-    for (const course of courses) if (course !== current && name && sameCourseName(course.name, name)) options.push({ value: course.id, label: course.name });
-    if (name.length > 1 && !options.some(({ value }) => courses.some((course) => course.id === value && sameCourseName(course.name, name)))) {
-      options.push({ value: 'new:' + name, label: name + ' (새 과목)' });
-    }
-    if (!options.length) options.push({ value: 'new:', label: '새 과목' });
-    return options;
-  }
-
-  function destinationOf(source) {
-    const { current, courses } = getCourses();
-    const options = destinationOptions(source);
-    if (options.some(({ value }) => value === source.place)) return source.place;
-    if (targetItem()) return current.id;
+    if (targetItem()) return current.name;
     const names = [...new Set(sources.map(({ fileName }) => courseNameFromFile(fileName)).filter((name) => name.length > 1))];
     const name = courseNameFromFile(source.fileName);
-    if (current && (name.length < 2 || sameCourseName(current.name, name) || (!current.items.length && names.length === 1))) return current.id;
-    const match = options.find(({ value }) => value !== current?.id && courses.some(({ id }) => id === value));
-    if (match) return match.value;
-    if (name.length > 1) return 'new:' + name;
-    return names.length === 1 ? 'new:' + names[0] : options[0].value;
+    if (current && (name.length < 2 || sameCourseName(current.name, name) || (!current.items.length && names.length === 1))) return current.name;
+    if (name.length > 1) return courses.find((course) => sameCourseName(course.name, name))?.name ?? name;
+    return names.length === 1 ? names[0] : current?.name ?? '';
   }
+
+  // Files for different courses can be dropped together. Then each file has its own name field.
+  const isSplit = () => !typedCourse?.trim() && new Set(sources.map(guessCourse)).size > 1;
+  const mainCourse = () => typedCourse ?? (sources.length && !isSplit() ? guessCourse(sources[0]) : getCourses().current?.name ?? '');
+  const courseOf = (source) => (isSplit() ? source.course ?? guessCourse(source) : mainCourse());
+
+  function placeOf(name) {
+    const clean = name.trim();
+    const { current, courses } = getCourses();
+    const same = (course) => normalizeName(course.name) === normalizeName(clean);
+    return (current && same(current) ? current : courses.find(same))?.id ?? 'new:' + clean;
+  }
+
+  function renderCourse() {
+    const split = isSplit();
+    byId('import-course-field').hidden = Boolean(targetItem()) || (split && !weights.length && !stats.length);
+    const input = byId('import-course');
+    if (input.value !== mainCourse()) input.value = mainCourse();
+    setText('import-course-label', split ? '비율과 통계를 넣을 과목' : '과목 이름');
+    const name = mainCourse().trim();
+    setText('import-course-note', !name ? '' : placeOf(name).startsWith('new:') ? '새 과목으로 만들어요.' : '이미 있는 과목이에요. 여기에 더해요.');
+  }
+
 
   function showTotal() {
     const total = weights.reduce((sum, { weight }) => sum + (Number.isFinite(weight) ? weight : 0), 0);
@@ -3307,11 +3316,21 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
         : '표에 적힌 평균은 ' + formatFlexible.format(source.printed) + '점인데 읽은 점수의 평균은 ' + formatFlexible.format(mean) + '점이에요. 읽은 열을 확인하세요.'));
     }
     const extras = element('div', 'intake-extras');
-    const destinations = destinationOptions(source);
-    if (destinations.length > 1) {
-      const place = selectInput('place-' + source.uid, destinations, destinationOf(source));
-      place.addEventListener('change', () => change(() => { source.place = place.value; }, place.id));
-      extras.append(labeled('넣을 과목', place));
+    if (isSplit()) {
+      const name = element('input');
+      name.id = 'course-' + source.uid;
+      name.type = 'text';
+      name.maxLength = 60;
+      name.setAttribute('list', 'course-options');
+      name.value = courseOf(source);
+      name.addEventListener('input', () => {
+        // The midterm and the final of one course are renamed together.
+        for (const other of sources.filter((draft) => guessCourse(draft) === guessCourse(source))) {
+          other.course = name.value;
+          if (other !== source) byId('course-' + other.uid).value = name.value;
+        }
+      });
+      extras.append(labeled('과목 이름', name));
     }
     for (const column of chosen.filter(({ stated }) => !stated)) {
       const max = numberInput(column.max, { min: 0.01 });
@@ -3559,6 +3578,12 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
         option.value = name;
         return option;
       }));
+    byId('course-options').replaceChildren(...getCourses().courses.map(({ name }) => {
+      const option = element('option');
+      option.value = name;
+      return option;
+    }));
+    renderCourse();
     byId('import-sources').replaceChildren(...sources.map(renderSource), ...(weights.length ? [renderWeights()] : []), ...stats.map(renderStats));
     byId('capture-list').hidden = !captures.length;
     byId('capture-images').replaceChildren(...captures.map((url) => {
@@ -3757,7 +3782,7 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
     if (!pending) showNote('import-status', sources.length || weights.length || stats.length ? '읽은 내용이 맞는지 확인하고 넣어 주세요.' : '');
     if (failed.length) showNote('import-error', failed.join(' / '), 'error');
     const unanswered = stats.find((entry) => entry.stats.mine === undefined);
-    render(unanswered && !sources.length ? 'stats-mine-' + unanswered.uid : undefined);
+    render(!isSplit() && !mainCourse().trim() ? 'import-course' : unanswered && !sources.length ? 'stats-mine-' + unanswered.uid : undefined);
   }
 
   function open(key = null) {
@@ -3766,6 +3791,8 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
     weights = [];
     stats = [];
     captures = [];
+    typedCourse = null;
+    byId('import-course').value = '';
     textInput.value = '';
     showNote('import-error');
     showNote('import-status');
@@ -3775,9 +3802,16 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
     byId('import-context').textContent = getContext(targetItem());
     render();
     dialog.showModal();
-    textInput.focus();
+    (mainCourse() ? textInput : byId('import-course')).focus();
   }
 
+  byId('import-course').addEventListener('input', () => {
+    const before = isSplit();
+    typedCourse = byId('import-course').value;
+    showNote('import-error');
+    if (before !== isSplit()) render();
+    else renderCourse();
+  });
   byId('open-import').addEventListener('click', () => open());
   byId('choose-files').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
@@ -3839,8 +3873,14 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
         const message = statsError(entry.stats);
         if (message) throw new Error(entry.name + ' · ' + message);
       }
+      const unnamed = sources.find((source) => !courseOf(source).trim());
+      if (unnamed || ((weights.length || stats.length) && !mainCourse().trim())) {
+        byId(unnamed && isSplit() ? 'course-' + unnamed.uid : 'import-course').focus();
+        throw new Error('과목 이름을 적어 주세요.');
+      }
       onApply({
-        incoming: sources.map((source) => ({ place: destinationOf(source), weighted: source.weighted, sheet: makeDataset([source]) })),
+        shared: weights.length || stats.length ? placeOf(mainCourse()) : null,
+        incoming: sources.map((source) => ({ place: placeOf(courseOf(source)), weighted: source.weighted, sheet: makeDataset([source]) })),
         weights: weights.map((entry) => ({ ...entry, name: entry.name.trim() })),
         stats: stats.map(({ name, stats: values }) => ({ name: name.trim(), stats: values })),
       });
@@ -4781,7 +4821,6 @@ function openCourseDialog(edit) {
 }
 
 byId('add-course').addEventListener('click', () => openCourseDialog(false));
-byId('start-course').addEventListener('click', () => openCourseDialog(false));
 byId('start-import').addEventListener('click', () => byId('open-import').click());
 byId('start-backup').addEventListener('click', () => {
   byId('open-settings').click();
@@ -4846,22 +4885,20 @@ byId('delete-assessment').addEventListener('click', async () => {
   persist();
 });
 
-const usesOwnCourse = () => dataset?.mode === 'course';
+// The overview is not inside a course, so material added there asks for a course name.
+const usesOwnCourse = () => !overview && dataset?.mode === 'course';
 
 const intake = setupIntake({
   getItems: () => usesOwnCourse() ? dataset.items : [],
   getContext: (item) => usesOwnCourse()
-    ? dataset.name + (item ? ' · ' + item.name + '에 넣어요.' : '에 넣어요. 어떤 자료인지는 알아서 구분해요.')
-    : '새 과목으로 만들어요. 어떤 자료인지는 알아서 구분해요.',
+    && item ? dataset.name + ' · ' + item.name + '에 넣어요.' : '어떤 자료인지는 알아서 구분해요.',
   getCourses: () => ({
     current: usesOwnCourse() ? dataset : null,
     courses: coursesInSemester(workspace, semester).filter(({ mode }) => mode === 'course'),
   }),
-  onApply: ({ incoming, weights, stats }) => {
+  onApply: ({ incoming, weights, stats, shared }) => {
     const places = [...new Set(incoming.map(({ place }) => place))];
-    // Weights and statistics belong with the sheets when those all go to one course.
-    const shared = places.length === 1 ? places[0] : usesOwnCourse() ? dataset.id : 'new:';
-    if ((weights.length || stats.length || !places.length) && !places.includes(shared)) places.unshift(shared);
+    if (shared && !places.includes(shared)) places.unshift(shared);
     const finished = places.map((place) => {
       let course = workspace.courses.find(({ id }) => id === place) ?? createCourse(place.slice(4) || '새 과목');
       if (place === shared && weights.length) course = applySyllabusWeights(course, weights);
@@ -5000,13 +5037,12 @@ document.fonts?.ready.then(renderChart);
         <h2 id="start-heading">성적표를 넣으면 내 위치가 바로 보여요</h2>
         <p class="start-lead">Excel·PDF 성적표도, 평균과 표준편차만 적힌 공지 캡처도, 강의계획서의 반영 비율도 받은 그대로 넣으면 돼요.</p>
         <ol class="start-steps">
-          <li><b>자료 넣기</b><span>받은 파일이나 캡처를 고르세요. 이 화면에 끌어 놓거나 붙여넣어도 돼요.</span></li>
+          <li><b>자료 넣기</b><span>과목 이름을 적고 받은 파일이나 캡처를 넣으세요. 끌어 놓거나 붙여넣어도 돼요.</span></li>
           <li><b>나를 찾기</b><span>이름이나 학번 뒤 세 자리로 조회해요. 통계만 있으면 내 점수를 적어요.</span></li>
           <li><b>결과 보기</b><span>등수와 점수 분포, 비율대로 자를 때와 점수 차이가 큰 곳(급간)에서 자를 때의 예상 학점이 나와요.</span></li>
         </ol>
         <div class="start-actions">
           <button type="button" class="button button-primary" id="start-import">자료 넣기</button>
-          <button type="button" class="button button-secondary" id="start-course">과목 이름부터 만들기</button>
           <button type="button" class="button button-plain" id="start-backup">백업 불러오기</button>
         </div>
       </section>
@@ -5185,6 +5221,12 @@ document.fonts?.ready.then(renderChart);
       <button type="button" class="button button-plain dialog-close" data-close="import-dialog" aria-label="자료 넣기 닫기">×</button>
     </div>
     <div class="dialog-content">
+      <div id="import-course-field" class="import-course-field">
+        <label for="import-course" id="import-course-label" class="input-label">과목 이름</label>
+        <input id="import-course" type="text" maxlength="60" autocomplete="off" list="course-options" placeholder="예: 일반물리학" aria-describedby="import-course-note">
+        <p id="import-course-note" class="field-note" aria-live="polite"></p>
+      </div>
+      <datalist id="course-options"></datalist>
       <div class="dropzone" id="dropzone">
         <button class="button button-primary" type="button" id="choose-files">파일 선택</button>
         <input type="file" id="file-input" accept=".xlsx,.csv,.pdf,image/*" multiple hidden>
