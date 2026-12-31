@@ -6,7 +6,7 @@
   <meta name="description" content="학기별로 과목과 성적을 정리하고, 평가 반영 비율에 따른 등수와 성적 분포를 확인합니다.">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex,nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K3HUQ2X0r5unn4oHeDPAkbT6ww51qNkaI+kkHHSIB4U=' 'sha256-l4/RstE0qY6YlmGGqXd3vr+H2Odw2tqx7ONofiGlqmw=' 'sha256-JBrHAu2z1IUu256B+bexBSRuotjn2s15AcGM0fPzcZA=' 'wasm-unsafe-eval'; style-src 'sha256-kvDh+WyksEUImaNClVP/45hUHU40BcBKaPhgUW75PHs='; font-src data:; img-src data: blob:; connect-src data:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K3HUQ2X0r5unn4oHeDPAkbT6ww51qNkaI+kkHHSIB4U=' 'sha256-l4/RstE0qY6YlmGGqXd3vr+H2Odw2tqx7ONofiGlqmw=' 'sha256-X/Uj/sUgpK7Ai5yTdqf/3XakVsprgX4Hdez0v7uaf3s=' 'wasm-unsafe-eval'; style-src 'sha256-kvDh+WyksEUImaNClVP/45hUHU40BcBKaPhgUW75PHs='; font-src data:; img-src data: blob:; connect-src data:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>학기록 · 학기별 성적 관리</title>
   <link rel="icon" href="data:,">
   <style>
@@ -1146,9 +1146,14 @@ function examName(...labels) {
   return '';
 }
 
+function correctedScoreFile(name) {
+  return /최종|클레임|이의[\s_-]*신청|재채점|정정|수정(?:본|[\s_-]*(?:반영|성적|점수|결과))|\b(?:corrected|revised|appeal|regrade|finalized)\b/i.test(name.normalize('NFKC'));
+}
+
 function courseNameFromFile(name) {
   return name.normalize('NFC').replace(/\.(xlsx|csv|pdf)$/i, '').replace(/[_]+/g, ' ')
     .replace(/(?:19|20)\d{2}\s*(?:년도?|학년도)?\s*[-.]?\s*(?:(?:[1-4]|여름|겨울|봄|가을)\s*학기|[1-4](?!\d)|fall|spring|summer|winter)?/gi, ' ')
+    .replace(/클레임(?:\s*반영\s*본?)?|이의\s*신청(?:\s*반영\s*본?)?|재채점(?:\s*본)?|정정(?:\s*본)?|반영\s*본|\b(?:corrected|revised|appeal|regrade|finalized)\b/gi, ' ')
     .replace(/\d\s*학기|중간(?:고사|시험)?|기말(?:고사|시험)?|mid\s*term|final(?:\s*exam)?|성적\s*(?:부|표|공지)?|출석부?|점수|확인용?|채점|결과|공지용?|최종|수정본?|통계|붙여넣은/gi, ' ')
     .replace(/\(\s*\d*\s*\)/g, ' ').replace(/[+&,]/g, ' ').replace(/[-\s]+\d+\s*$/g, ' ').replace(/^[\s-]+|[\s-]+$/g, '').replace(/\s+/g, ' ');
 }
@@ -2422,6 +2427,36 @@ function findAssessment(items, name) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+function prepareScoreImport(sheet, course) {
+  const filename = sheet.files[0].name;
+  const corrected = correctedScoreFile(filename);
+  const replacing = new Set();
+  if (!course?.items.length) return { corrected, replacing };
+  const correctedTargets = new Set();
+
+  for (const item of sheet.items) {
+    const exam = examName(item.name) || (sheet.items.length === 1 ? examName(filename) : '');
+    const target = item.targetKey === undefined
+      ? findAssessment(course.items, item.name) || (corrected && exam ? findAssessment(course.items, exam) : null)
+      : course.items.find(({ key }) => key === item.targetKey);
+    if (corrected && !target) {
+      throw new Error(filename + ' · 정정본을 넣을 기존 평가를 찾아 주세요. 읽은 열 바꾸기에서 연결 항목을 선택하거나 해당 평가 옆 성적 넣기를 사용하세요.');
+    }
+    if (!target) continue;
+    if (corrected) {
+      if (correctedTargets.has(target.key)) throw new Error(filename + ' · ' + target.name + '에 연결할 성적 열을 하나만 선택하세요.');
+      correctedTargets.add(target.key);
+      item.targetKey = target.key;
+    }
+    const index = course.items.indexOf(target);
+    if (corrected || (/^(중간고사|기말고사)$/.test(examName(target.name))
+      && course.people.some(({ values }) => Number.isFinite(values[index])))) {
+      replacing.add(course.name + ' · ' + target.name);
+    }
+  }
+  return { corrected, replacing };
+}
+
 function redistribute(course) {
   if (!course.autoWeights || !course.items.length) return;
   const weights = equalWeights(course.items.length);
@@ -3172,6 +3207,7 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
   let targetKey = null;
   let generation = 0;
   let pending = 0;
+  let applying = false;
   let nextId = 1;
   let typing;
   let typedCourse = null;
@@ -3273,7 +3309,7 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
   }
 
   function renderApply() {
-    byId('apply-import').disabled = pending > 0 || !(sources.length || weights.length || stats.length);
+    byId('apply-import').disabled = applying || pending > 0 || !(sources.length || weights.length || stats.length);
   }
 
   function card(title, onRemove) {
@@ -3330,6 +3366,7 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
           if (other !== source) byId('course-' + other.uid).value = name.value;
         }
       });
+      name.addEventListener('change', () => render(name.id));
       extras.append(labeled('과목 이름', name));
     }
     for (const column of chosen.filter(({ stated }) => !stated)) {
@@ -3434,7 +3471,8 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
       choices.append(label);
     }
     fieldset.append(element('legend', '', '성적 열'), choices);
-    const items = getItems();
+    const place = placeOf(courseOf(source));
+    const items = getCourses().courses.find(({ id }) => id === place)?.items ?? [];
     if (items.length) {
       const mappings = element('div', 'import-mappings');
       for (const column of chosen) {
@@ -3806,10 +3844,11 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
   }
 
   byId('import-course').addEventListener('input', () => {
-    const before = isSplit();
+    const split = isSplit();
+    const previousPlace = placeOf(mainCourse());
     typedCourse = byId('import-course').value;
     showNote('import-error');
-    if (before !== isSplit()) render();
+    if (split !== isSplit() || previousPlace !== placeOf(mainCourse())) render();
     else renderCourse();
   });
   byId('open-import').addEventListener('click', () => open());
@@ -3821,7 +3860,10 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
   });
   textInput.addEventListener('input', () => {
     clearTimeout(typing);
-    typing = setTimeout(readText, 300);
+    typing = setTimeout(() => {
+      typing = undefined;
+      readText();
+    }, 300);
   });
 
   // Files dropped or pasted anywhere open the same window, so there is no kind of material to choose first.
@@ -3861,9 +3903,17 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
     captures.forEach((url) => URL.revokeObjectURL(url));
     captures = [];
   });
-  byId('apply-import').addEventListener('click', () => {
+  byId('apply-import').addEventListener('click', async () => {
+    if (applying || pending) return;
+    const version = generation;
+    applying = true;
+    renderApply();
     try {
-      if (typing) clearTimeout(typing);
+      if (typing !== undefined) {
+        clearTimeout(typing);
+        typing = undefined;
+        readText();
+      }
       for (const { name, weight, max } of weights) {
         if (!name.trim() || !Number.isFinite(weight) || weight < 0 || weight > 100) throw new Error('평가 항목 이름과 0~100% 사이의 비율을 확인하세요.');
         if (max !== undefined && !(max > 0)) throw new Error(name + ' 만점을 확인하세요.');
@@ -3878,15 +3928,37 @@ function setupIntake({ onApply, getItems, getContext, getCourses }) {
         byId(unnamed && isSplit() ? 'course-' + unnamed.uid : 'import-course').focus();
         throw new Error('과목 이름을 적어 주세요.');
       }
+      const { courses } = getCourses();
+      const replacements = new Set();
+      const incoming = sources.map((source) => {
+        const place = placeOf(courseOf(source));
+        const course = courses.find(({ id }) => id === place);
+        if (!course && courses.some(({ items }) => items.length) && correctedScoreFile(source.fileName)) {
+          throw new Error(source.fileName + ' · 정정본을 넣을 기존 과목 이름을 선택해 주세요.');
+        }
+        const sheet = makeDataset([source]);
+        const { corrected, replacing } = prepareScoreImport(sheet, course);
+        replacing.forEach((label) => replacements.add(label));
+        return { place, weighted: source.weighted && !corrected, sheet };
+      });
+      if (replacements.size) {
+        const exams = [...replacements].join(', ');
+        const question = exams + '의 기존 점수를 덮어쓸까요? 같은 학생의 점수를 새 성적표에 나온 값으로 갱신해요.';
+        if (!await askFirst(question, '점수 덮어쓰기')) return;
+        if (generation !== version || !dialog.open) return;
+      }
       onApply({
         shared: weights.length || stats.length ? placeOf(mainCourse()) : null,
-        incoming: sources.map((source) => ({ place: placeOf(courseOf(source)), weighted: source.weighted, sheet: makeDataset([source]) })),
+        incoming,
         weights: weights.map((entry) => ({ ...entry, name: entry.name.trim() })),
         stats: stats.map(({ name, stats: values }) => ({ name: name.trim(), stats: values })),
       });
       dialog.close();
     } catch (error) {
       showNote('import-error', error.message, 'error');
+    } finally {
+      applying = false;
+      if (dialog.open) renderApply();
     }
   });
 
